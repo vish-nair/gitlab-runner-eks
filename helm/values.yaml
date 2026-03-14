@@ -1,0 +1,104 @@
+## GitLab Runner Helm values
+## Rendered as a Terraform templatefile — variables in ${ } syntax
+
+gitlabUrl: ${gitlab_url}
+runnerToken: ${runner_token}
+
+replicaCount: ${replicas}
+
+## Runner configuration
+concurrent: ${concurrent_jobs}
+checkInterval: 3
+logLevel: info
+logFormat: json
+
+## Prometheus metrics
+metrics:
+  enabled: true
+  portName: metrics
+  port: 9252
+  serviceMonitor:
+    enabled: false  # Set true if Prometheus Operator is installed
+
+## Pod-level settings for the runner manager
+podAnnotations:
+  cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+
+## Tolerate the gitlab-runner taint so manager runs on dedicated nodes
+tolerations:
+  - key: gitlab-runner
+    operator: Equal
+    value: "true"
+    effect: NoSchedule
+
+nodeSelector:
+  role: gitlab-runner
+
+## IRSA annotation on the runner manager pod's service account
+serviceAccount:
+  create: false                   # Created by Terraform irsa module
+  name: gitlab-runner
+  annotations:
+    eks.amazonaws.com/role-arn: ${runner_role_arn}
+
+## Resource limits for the runner manager pod itself
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+## Runner executor configuration
+runners:
+  config: |
+    [[runners]]
+      name = "eks-runner"
+      url = "${gitlab_url}"
+      executor = "kubernetes"
+      [runners.kubernetes]
+        namespace = "{{.Release.Namespace}}"
+        image = "alpine:3.19"
+        privileged = false
+
+        ## Each job pod gets its own service account with IRSA
+        service_account = "gitlab-runner"
+
+        ## Tolerations so job pods land on dedicated runner nodes
+        [[runners.kubernetes.node_selector]]
+          key   = "role"
+          value = "gitlab-runner"
+
+        [[runners.kubernetes.tolerations]]
+          key      = "gitlab-runner"
+          operator = "Equal"
+          value    = "true"
+          effect   = "NoSchedule"
+
+        ## Resource requests/limits per CI job pod
+        cpu_request        = "${job_cpu_request}"
+        cpu_limit          = "${job_cpu_limit}"
+        memory_request     = "${job_memory_request}"
+        memory_limit       = "${job_memory_limit}"
+
+        ## Helper image resource limits
+        helper_cpu_request    = "100m"
+        helper_cpu_limit      = "500m"
+        helper_memory_request = "128Mi"
+        helper_memory_limit   = "256Mi"
+
+        ## Pull policy — prefer pre-pulled images on node
+        pull_policy = ["if-not-present", "always"]
+
+        ## Clean up job pods immediately after completion
+        pod_termination_grace_period_seconds = 0
+
+      [runners.cache]
+        Type   = "s3"
+        Shared = true
+        [runners.cache.s3]
+          ServerAddress = "s3.amazonaws.com"
+          BucketName    = "${cache_bucket_name}"
+          BucketLocation = "${aws_region}"
+          AuthenticationType = "iam"   # Uses IRSA — no static credentials

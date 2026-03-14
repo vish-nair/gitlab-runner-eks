@@ -1,0 +1,91 @@
+# Example .gitlab-ci.yml
+# Uses the self-hosted EKS runner for all jobs.
+# The runner pod assumes an IAM role via IRSA — no static AWS credentials needed.
+
+default:
+  tags:
+    - eks            # Routes jobs to your self-hosted EKS runner
+  interruptible: true
+
+variables:
+  AWS_REGION: us-east-1
+  ECR_REGISTRY: "123456789012.dkr.ecr.us-east-1.amazonaws.com"
+  IMAGE_NAME: my-app
+
+stages:
+  - test
+  - build
+  - deploy
+
+# ── Test ─────────────────────────────────────────────────────────────────────
+
+unit-tests:
+  stage: test
+  image: python:3.12-slim
+  script:
+    - pip install -r requirements.txt
+    - pytest tests/ -v --junitxml=report.xml
+  artifacts:
+    reports:
+      junit: report.xml
+    expire_in: 1 week
+  cache:
+    key: "$CI_COMMIT_REF_SLUG-pip"
+    paths:
+      - .pip-cache/
+  variables:
+    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.pip-cache"
+
+# ── Build ─────────────────────────────────────────────────────────────────────
+
+build-image:
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:v1.23.0-debug
+    entrypoint: [""]
+  script:
+    # IRSA provides AWS credentials automatically — no aws configure needed
+    - |
+      /kaniko/executor \
+        --context "$CI_PROJECT_DIR" \
+        --dockerfile "$CI_PROJECT_DIR/Dockerfile" \
+        --destination "$ECR_REGISTRY/$IMAGE_NAME:$CI_COMMIT_SHORT_SHA" \
+        --destination "$ECR_REGISTRY/$IMAGE_NAME:latest" \
+        --cache=true \
+        --cache-repo="$ECR_REGISTRY/$IMAGE_NAME/cache"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# ── Deploy ────────────────────────────────────────────────────────────────────
+
+deploy-staging:
+  stage: deploy
+  image:
+    name: bitnami/kubectl:1.30
+    entrypoint: [""]
+  script:
+    # IRSA role has eks:DescribeCluster + eks:AccessKubernetesApi
+    - aws eks update-kubeconfig --region $AWS_REGION --name my-cluster
+    - kubectl set image deployment/my-app app=$ECR_REGISTRY/$IMAGE_NAME:$CI_COMMIT_SHORT_SHA -n staging
+    - kubectl rollout status deployment/my-app -n staging --timeout=5m
+  environment:
+    name: staging
+    url: https://staging.example.com
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+
+deploy-production:
+  stage: deploy
+  image:
+    name: bitnami/kubectl:1.30
+    entrypoint: [""]
+  script:
+    - aws eks update-kubeconfig --region $AWS_REGION --name my-cluster
+    - kubectl set image deployment/my-app app=$ECR_REGISTRY/$IMAGE_NAME:$CI_COMMIT_SHORT_SHA -n production
+    - kubectl rollout status deployment/my-app -n production --timeout=10m
+  environment:
+    name: production
+    url: https://example.com
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+  when: manual    # Requires manual trigger for production

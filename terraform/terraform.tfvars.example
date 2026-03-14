@@ -1,0 +1,25 @@
+aws_region       = "us-east-1"
+eks_cluster_name = "my-cluster"
+gitlab_url       = "https://gitlab.com"
+
+# ARN of the Secrets Manager secret holding the GitLab runner authentication token
+# Create the secret first:
+#   aws secretsmanager create-secret \
+#     --name gitlab-runner/token \
+#     --secret-string "glrt-xxxxxxxxxxxxxxxxxxxx"
+gitlab_runner_token_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:gitlab-runner/token-abc123"
+
+# Runner scaling
+runner_concurrent_jobs = 20
+runner_replicas        = 2
+
+# Resources per CI job pod
+job_cpu_request    = "500m"
+job_cpu_limit      = "2"
+job_memory_request = "512Mi"
+job_memory_limit   = "4Gi"
+
+# Optional: attach extra IAM policies to runner pods (e.g. ECR push, S3 deploy)
+runner_iam_policies = [
+  # "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPowerUser",
+]
